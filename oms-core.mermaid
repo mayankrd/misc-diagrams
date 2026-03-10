@@ -1,0 +1,45 @@
+graph TD
+    subgraph "Ingress Layer (Stateless)"
+        User((Trader))
+        LB[Load Balancer]
+        API[API Gateway / Order Service]
+        Idempotency[(Redis: Idempotency Keys)]
+    end
+
+    subgraph "The Deterministic Core (OMS Hot Path)"
+        Seq[Internal Sequencer - Leader/Raft]
+        WAL[(Distributed Log - Kafka/Pulsar)]
+        Risk[In-Memory Risk Engine]
+    end
+
+    subgraph "Persistence & Settlement (Cold Path)"
+        OMS_Core[OMS Settlement Service]
+        subgraph "Sharded Database Cluster"
+            DB[(Order & Account DB - Sharded by UserID)]
+        end
+        State[(Redis: Live Order State)]
+    end
+
+    subgraph "External Connectivity"
+        Router[Exchange Router / FIX Engine]
+        Exchange((External Exchange - NYSE/NASD))
+    end
+
+    %% Flow
+    User -->|1. Submit| LB
+    LB --> API
+    API <-->|2. Check Key| Idempotency
+    API -->|3. Unordered Request| Seq
+    
+    Seq -->|4. Assign Global Seq ID| WAL
+    WAL -->|5. Ordered Stream| Risk
+    Risk -->|6. Margin Check| Router
+    Router -->|7. Send to Venue| Exchange
+    
+    Exchange -->|8. Execution Report| Router
+    Router -->|9. Trade Event| OMS_Core
+    
+    OMS_Core -->|10. ACID Transaction| DB
+    OMS_Core -->|11. Update| State
+    OMS_Core -->|12. Notify| API
+    API -.->|13. Push Status| User
